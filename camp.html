@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>안전거리 확보 캠페인 시뮬레이션 (v-t 그래프)</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: 'Malgun Gothic', sans-serif;
+            background-color: #f4f7f6;
+            color: #333;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        h1 { text-align: center; color: #2c3e50; }
+        .control-panel {
+            background: #fff;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            justify-content: center;
+            margin-bottom: 20px;
+        }
+        .input-group { display: flex; flex-direction: column; }
+        label { font-weight: bold; margin-bottom: 5px; font-size: 14px; }
+        input { padding: 8px; border: 1px solid #ccc; border-radius: 5px; width: 120px; font-size: 16px; }
+        button {
+            padding: 10px 25px;
+            background-color: #e74c3c;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: 0.3s;
+            margin-top: 22px;
+        }
+        button:hover { background-color: #c0392b; }
+        .result-panel { display: none; margin-top: 20px; }
+        
+        .panel-box {
+            background: #fff;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        
+        /* 시뮬레이션 캔버스 */
+        canvas#simCanvas {
+            background-color: #7f8c8d;
+            display: block;
+            margin: 0 auto;
+            border-radius: 10px;
+            width: 100%;
+            height: 150px;
+            border: 3px solid #2c3e50;
+        }
+        .chart-wrapper {
+            position: relative;
+            height: 350px;
+            width: 100%;
+        }
+        #statusMessage {
+            text-align: center;
+            font-size: 24px;
+            font-weight: bold;
+            margin-top: 15px;
+            min-height: 35px;
+        }
+        .crash { color: #e74c3c; }
+        .safe { color: #27ae60; }
+    </style>
+</head>
+<body>
+
+    <h1>제동거리 예방 캠페인</h1>
+    <p style="text-align:center;">캠페인 주제: 고속도로에서는 차간 거리를 잘 지켜야 한다.</p>
+
+    <div class="control-panel">
+        <div class="input-group">
+            <label>앞차 속도 (km/h)</label>
+            <input type="number" id="vFront" value="80" min="0">
+        </div>
+        <div class="input-group">
+            <label>뒷차 속도 (km/h)</label>
+            <input type="number" id="vRear" value="100" min="0">
+        </div>
+        <div class="input-group">
+            <label>초기 차간거리 (m)</label>
+            <input type="number" id="gap" value="30" min="0">
+        </div>
+        
+        <div class="input-group">
+            <label>반응 시간 (초)</label>
+            <input type="number" id="reactionTimeInput" value="1.0" min="0.1" step="0.1">
+        </div>
+        <button onclick="runSimulation()">시뮬레이션 시작</button>
+    </div>
+
+    <div id="resultPanel" class="result-panel">
+        <div class="panel-box">
+            <canvas id="simCanvas" width="850" height="150"></canvas>
+            <div id="statusMessage"></div>
+        </div>
+
+        <div class="panel-box">
+            <div class="chart-wrapper">
+                <canvas id="velocityChart"></canvas>
+            </div>
+            <p style="text-align:center; font-size:14px; color:#666; margin-top:10px;">
+            </p>
+            
+            <div id="areaResult" style="text-align:center; font-size:16px; margin-top:15px; padding:15px; background-color:#e8f4f8; border-radius:8px; display:none; line-height:1.6;">
+            </div>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    let animationId;
+    let velocityChart; // Chart.js 인스턴스
+
+    // 물리 상수
+    const deceleration = 6; // 감속도 (m/s^2)
+    let reactionTime = 1; // 반응 시간 (초)
+    const pixelsPerMeter = 4; 
+    const carLength = 4.5; // 차량 길이 (m)
+
+    function drawCar(x, isFront) {
+        const pxX = x * pixelsPerMeter;
+        const pxY = isFront ? 40 : 80;
+        
+        ctx.fillStyle = isFront ? '#3498db' : '#e67e22';
+        ctx.fillRect(pxX, pxY, carLength * pixelsPerMeter, 20); 
+        
+        ctx.fillStyle = '#222';
+        ctx.fillRect(pxX + 2, pxY - 3, 4, 26);
+        ctx.fillRect(pxX + 12, pxY - 3, 4, 26);
+        
+        ctx.fillStyle = '#fff';
+        ctx.font = '12px Arial';
+        ctx.fillText(isFront ? "앞차" : "뒷차", pxX + 2, pxY + 15);
+    }
+
+    function runSimulation() {
+        cancelAnimationFrame(animationId);
+        document.getElementById('resultPanel').style.display = 'block';
+        document.getElementById('statusMessage').innerHTML = '';
+        
+        const v1 = parseFloat(document.getElementById('vFront').value) / 3.6; 
+        const v2 = parseFloat(document.getElementById('vRear').value) / 3.6; 
+        let gap = parseFloat(document.getElementById('gap').value);
+
+        reactionTime = parseFloat(document.getElementById('reactionTimeInput').value);
+        
+        const tStop1 = v1 / deceleration;
+        const tStop2 = v2 / deceleration;
+
+        // 그래프 면적(실제 이동 거리) 계산
+        const areaFront = Math.pow(v1, 2) / (2 * deceleration); // 앞차 제동거리 (삼각형 면적)
+        const areaRearReaction = v2 * reactionTime; // 뒷차 공주거리 (사각형 면적)
+        const areaRearBraking = Math.pow(v2, 2) / (2 * deceleration); // 뒷차 제동거리 (삼각형 면적)
+        const areaRearTotal = areaRearReaction + areaRearBraking; // 뒷차 총 이동거리
+
+        // 계산된 면적을 HTML 화면에 출력
+        const areaResultDiv = document.getElementById('areaResult');
+        areaResultDiv.style.display = 'block';
+        areaResultDiv.innerHTML = `
+            <span style="color:#2980b9;"><b>🟦 앞차 그래프 면적: ${areaFront.toFixed(1)}m</b></span> <br>
+            <span style="color:#d35400;"><b>🟧 뒷차 그래프 면적(차간거리 포함X): ${areaRearTotal.toFixed(1)}m</b></span> <br>
+            <span style="font-size:14px; color:#555;">(상세: <b>${reactionTime}초</b>간 평행한 사각형 넓이 <b>${areaRearReaction.toFixed(1)}m</b> + 기울어진 삼각형 넓이 <b>${areaRearBraking.toFixed(1)}m</b>)</span>
+        `;
+
+        // v-t 그래프 데이터 미리 계산 및 렌더링
+        generateChartData(v1, v2, tStop1, tStop2);
+
+        // 애니메이션 시작
+        let startTime = null;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        function animate(timestamp) {
+            if (!startTime) startTime = timestamp;
+            const t = (timestamp - startTime) / 1000; 
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // 중앙선 그리기
+            ctx.setLineDash([20, 20]);
+            ctx.beginPath();
+            ctx.moveTo(0, canvas.height / 2);
+            ctx.lineTo(canvas.width, canvas.height / 2);
+            ctx.strokeStyle = '#ecf0f1';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // 앞차 위치 계산 (뒷범퍼 기준)
+            let x1 = 0;
+            if (t < tStop1) {
+                x1 = gap + (v1 * t - 0.5 * deceleration * t * t);
+            } else {
+                x1 = gap + (v1 * tStop1 - 0.5 * deceleration * tStop1 * tStop1);
+            }
+
+            // 뒷차 위치 계산 (앞범퍼 기준)
+            let x2 = 0;
+            if (t < reactionTime) {
+                x2 = v2 * t; 
+            } else {
+                const brakeTime = t - reactionTime;
+                if (brakeTime < tStop2) {
+                    x2 = (v2 * reactionTime) + (v2 * brakeTime - 0.5 * deceleration * brakeTime * brakeTime);
+                } else {
+                    x2 = (v2 * reactionTime) + (v2 * tStop2 - 0.5 * deceleration * tStop2 * tStop2);
+                }
+            }
+
+            // 충돌 체크
+            let crashed = false;
+            if (x2 + carLength >= x1) {
+                crashed = true;
+                x2 = x1 - carLength; 
+            }
+
+            // 카메라(화면) 스크롤 이동
+            const cameraOffset = Math.max(0, x1 * pixelsPerMeter - canvas.width + 150);
+            ctx.save();
+            ctx.translate(-cameraOffset, 0);
+
+            drawCar(x1, true);
+            drawCar(x2, false);
+
+            ctx.restore();
+
+            // 상태 메시지 업데이트
+            if (crashed) {
+                const msg = document.getElementById('statusMessage');
+                msg.innerHTML = '충돌';
+                msg.className = 'crash';
+                return; // 충돌 시 애니메이션 종료
+            }
+
+            if (t >= tStop1 && t >= reactionTime + tStop2) {
+                const msg = document.getElementById('statusMessage');
+                msg.innerHTML = '충돌 안함';
+                msg.className = 'safe';
+                return; // 두 차 모두 정지 시 애니메이션 종료
+            }
+
+            animationId = requestAnimationFrame(animate);
+        }
+        animationId = requestAnimationFrame(animate);
+    }
+
+    function generateChartData(v1, v2, tStop1, tStop2) {
+        const labels = [];
+        const dataFront = [];
+        const dataRear = [];
+        let t = 0;
+        const dt = 0.1;
+        
+        // 두 차량 중 더 늦게 멈추는 차량의 시간에 맞춰 그래프 x축 길이 설정 (+0.5초 여유)
+        const maxTime = Math.max(tStop1, reactionTime + tStop2) + 0.5;
+
+        while (t <= maxTime) {
+            labels.push(t.toFixed(1) + 's');
+
+            // 앞차 속도 계산 (km/h로 변환)
+            let currentV1 = (t <= tStop1) ? (v1 - deceleration * t) : 0;
+            dataFront.push(Math.max(0, currentV1 * 3.6));
+
+            // 뒷차 속도 계산 (km/h로 변환)
+            let currentV2 = v2;
+            if (t > reactionTime) {
+                let brakeTime = t - reactionTime;
+                currentV2 = (brakeTime <= tStop2) ? (v2 - deceleration * brakeTime) : 0;
+            }
+            dataRear.push(Math.max(0, currentV2 * 3.6));
+
+            t += dt;
+        }
+
+        renderChart(labels, dataFront, dataRear);
+    }
+
+    function renderChart(labels, dataFront, dataRear) {
+        const ctxChart = document.getElementById('velocityChart').getContext('2d');
+        if (velocityChart) velocityChart.destroy(); // 기존 그래프 초기화
+
+        velocityChart = new Chart(ctxChart, {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [
+                    {
+                        label: '앞차 속도',
+                        data: dataFront,
+                        borderColor: '#3498db',
+                        backgroundColor: 'rgba(52, 152, 219, 0.2)',
+                        borderWidth: 3,
+                        pointRadius: 0,
+                        tension: 0,
+                        fill: true // 그래프 아래 면적 색칠
+                    },
+                    {
+                        label: '뒷차 속도',
+                        data: dataRear,
+                        borderColor: '#e67e22',
+                        backgroundColor: 'rgba(230, 126, 34, 0.2)',
+                        borderWidth: 3,
+                        pointRadius: 0,
+                        tension: 0,
+                        fill: true // 그래프 아래 면적 색칠
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    x: { title: { display: true, text: '경과 시간 (초)', font: { weight: 'bold' } } },
+                    y: { title: { display: true, text: '속도 (km/h)', font: { weight: 'bold' } }, beginAtZero: true }
+                },
+                plugins: {
+                    title: { display: true, text: '속도-시간(v-t) 그래프 (면적 = 이동 거리)', font: { size: 16 } },
+                    tooltip: { mode: 'index', intersect: false }
+                }
+            }
+        });
+    }
+</script>
+</body>
+</html>
